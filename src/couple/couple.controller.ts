@@ -17,8 +17,8 @@ import { ConnectCodeDto } from './dto/couple.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CoupleTenantGuard } from '../common/guards/couple-tenant.guard';
 import { PrismaService } from '../prisma/prisma.service';
+import { WebPushService } from '../notifications/web-push.service';
 
-// avatarUri KHÔNG nằm trong 2 danh sách này: avatar được xử lý riêng theo avatarUpdatedAt
 const PROFILE_FIELDS = [
   'nickname',
   'birthDate',
@@ -60,7 +60,20 @@ export class CoupleController {
   constructor(
     private readonly coupleService: CoupleService,
     private readonly prisma: PrismaService,
+    private readonly webPushService: WebPushService,
   ) {}
+
+  // ==================== ĐĂNG KÝ WEB PUSH (iOS & ANDROID) ====================
+  @Post('couples/push-subscribe')
+  async subscribePush(@Req() req: any, @Body() body: { subscription?: any }) {
+    if (!body?.subscription) {
+      return { ok: false, message: 'Thiếu dữ liệu subscription.' };
+    }
+    return this.webPushService.saveSubscription(
+      String(req.user.id),
+      body.subscription,
+    );
+  }
 
   @Post('pairing/generate-code')
   generateCode(@Req() req: any) {
@@ -103,12 +116,31 @@ export class CoupleController {
 
   @Post('couples/daily-qa/answer')
   @UseGuards(CoupleTenantGuard)
-  submitDailyQaAnswer(@Req() req: any, @Body() body: any) {
-    return this.coupleService.submitDailyQaAnswer(
+  async submitDailyQaAnswer(@Req() req: any, @Body() body: any) {
+    const userId = String(req.user.id);
+    const result = await this.coupleService.submitDailyQaAnswer(
       req.coupleId,
-      req.user.id,
+      userId,
       body,
     );
+
+    const me = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { partnerId: true, fullName: true },
+    });
+
+    if (me?.partnerId) {
+      const senderName = me.fullName || 'Người ấy';
+      void this.webPushService
+        .sendToUser(String(me.partnerId), {
+          title: `${senderName} vừa trả lời câu hỏi hôm nay 💬`,
+          body: 'Vào xem câu trả lời của người ấy nhé!',
+          url: '/',
+        })
+        .catch(() => null);
+    }
+
+    return result;
   }
 
   @Post('couples/daily-qa/roll')
@@ -162,7 +194,7 @@ export class CoupleController {
     // 2. Hồ sơ cá nhân
     const me = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { partnerId: true },
+      select: { partnerId: true, fullName: true },
     });
     const partnerId = me?.partnerId ? String(me.partnerId) : null;
 
@@ -222,6 +254,68 @@ export class CoupleController {
       data: { sharedSettings: next as Prisma.InputJsonValue },
     });
 
+    // 3. Bắn thông báo cho người kia nếu có sự kiện tương tác mới
+    if (partnerId) {
+      const senderName =
+        nextMembers[userId]?.nickname || me?.fullName || 'Người ấy';
+
+      // Gửi tín hiệu nhớ nhau
+      if (
+        body?.lastMissYouSentAt &&
+        body.lastMissYouSentAt !== current.lastMissYouSentAt
+      ) {
+        void this.webPushService
+          .sendToUser(partnerId, {
+            title: `${senderName} vừa gửi tín hiệu cho bạn 💓`,
+            body: 'Người ấy đang nghĩ về bạn đó!',
+            url: '/',
+          })
+          .catch(() => null);
+      }
+
+      // Xin dùng hoặc duyệt phiếu hẹn
+      if (Array.isArray(body?.loveCoupons)) {
+        const prevMap = new Map<string, any>(
+          (Array.isArray(current.loveCoupons) ? current.loveCoupons : []).map(
+            (c: any) => [c.id, c],
+          ),
+        );
+
+        for (const cp of body.loveCoupons) {
+          const prev = prevMap.get(cp.id);
+          if (
+            cp.status === 'PENDING_APPROVAL' &&
+            prev?.status !== 'PENDING_APPROVAL' &&
+            String(cp.requestedByUserId) === userId
+          ) {
+            void this.webPushService
+              .sendToUser(partnerId, {
+                title: `${senderName} xin dùng phiếu hẹn 🎟`,
+                body: `Phiếu "${cp.title}" đang chờ bạn cho phép!`,
+                url: '/',
+              })
+              .catch(() => null);
+            break;
+          }
+
+          if (
+            cp.status === 'USED' &&
+            prev?.status === 'PENDING_APPROVAL' &&
+            String(cp.approvedByUserId) === userId
+          ) {
+            void this.webPushService
+              .sendToUser(partnerId, {
+                title: `${senderName} đã duyệt phiếu hẹn ✅`,
+                body: `Phiếu "${cp.title}" đã được cho phép sử dụng!`,
+                url: '/',
+              })
+              .catch(() => null);
+            break;
+          }
+        }
+      }
+    }
+
     return { synced: true, updatedAt: next.updatedAt };
   }
 
@@ -239,7 +333,6 @@ export class CoupleController {
       coupleId,
       anniversaryDate: couple?.anniversaryDate ?? null,
       sharedSettings: couple?.sharedSettings ?? null,
-      // Mảng này CÓ chứa tombstone ({ id, deletedAt }) để máy kia biết mục nào đã xóa
       events: (state?.events as any[]) ?? [],
       goals: (state?.goals as any[]) ?? [],
       dailyQA: state?.dailyQA ?? null,
@@ -254,7 +347,6 @@ export class CoupleController {
     const coupleId: string = req.coupleId;
 
     const saved = await this.prisma.$transaction(async (tx) => {
-      // Bảo đảm dòng tồn tại, rồi khóa dòng để hai máy đẩy cùng lúc không đè nhau
       await tx.coupleWorkspaceState.upsert({
         where: { coupleId },
         create: { coupleId },
@@ -282,7 +374,6 @@ export class CoupleController {
             ? { events: nextEvents as unknown as Prisma.InputJsonValue }
             : {}),
           ...(nextGoals ? { goals: nextGoals as unknown as Prisma.InputJsonValue } : {}),
-          // Daily QA giữ nguyên cách ghi cũ
           ...(body?.dailyQA !== undefined ? { dailyQA: body.dailyQA } : {}),
           ...(Array.isArray(body?.qaHistory)
             ? { qaHistory: body.qaHistory }

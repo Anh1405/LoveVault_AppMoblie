@@ -15,7 +15,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { ConfirmMediaUploadDto } from './dto/media.dto';
-
+import { WebPushService } from '../notifications/web-push.service';
 @Injectable()
 export class MediaService {
   private s3Client: S3Client;
@@ -30,7 +30,8 @@ export class MediaService {
 
   constructor(
     private configService: ConfigService,
-    private prisma: PrismaService,
+  private prisma: PrismaService,
+  private webPushService: WebPushService,
   ) {
     this.s3Client = new S3Client({
       region: this.configService.get<string>('AWS_REGION') || 'auto',
@@ -168,7 +169,34 @@ export class MediaService {
       return mediaRecord;
     });
 
-    return createdMedia;
+    if (dto.caption !== 'thumbnail' && dto.caption !== 'Hero Wallpaper') {
+  const [sender, partner] = await Promise.all([
+    this.prisma.user.findUnique({
+      where: { id: uploaderId },
+      select: { fullName: true },
+    }),
+    this.prisma.user.findFirst({
+      where: { coupleId, id: { not: uploaderId } },
+      select: { id: true },
+    }),
+  ]);
+
+  if (partner?.id) {
+    const senderName = sender?.fullName || 'Người ấy';
+    const isLocket = dto.category === 'LOCKET_SNAP';
+    void this.webPushService
+      .sendToUser(partner.id, {
+        title: isLocket
+          ? `${senderName} vừa gửi một Locket 📸`
+          : `${senderName} vừa thêm kỷ niệm mới 💖`,
+        body: dto.caption || dto.stamp || 'Chạm để xem khoảnh khắc mới nhất!',
+        url: '/',
+      })
+      .catch(() => null);
+  }
+}
+
+return createdMedia;
   }
 
   async getCoupleWorkspaceMedia(coupleId: string, limit = 120) {

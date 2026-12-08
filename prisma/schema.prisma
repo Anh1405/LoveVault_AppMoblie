@@ -88,7 +88,7 @@ model User {
   timeCapsules   TimeCapsule[]
   dailyAnswers   DailyAnswer[]
   coupleMedias   CoupleMedia[]
-
+pushSubscription Json? @map("push_subscription") @db.JsonB
   @@index([coupleId])
   @@index([canonicalEmail])
   @@map("users")
