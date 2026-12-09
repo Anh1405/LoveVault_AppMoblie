@@ -40,6 +40,10 @@ export class WebPushService implements OnModuleInit {
       await webpush.sendNotification(
         user.pushSubscription as unknown as webpush.PushSubscription,
         JSON.stringify(payload),
+        {
+          TTL: 86400, // Giữ thông báo tối đa 24h nếu máy kia tạm mất mạng
+          urgency: 'high', // Ép Apple/Google đánh thức màn hình khóa báo ngay lập tức
+        },
       );
     } catch (err: any) {
       // Token hết hạn hoặc người dùng đã tắt quyền thông báo -> xóa khỏi DB
