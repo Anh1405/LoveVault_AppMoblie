@@ -11,7 +11,7 @@ import { PostsModule } from './posts/posts.module';
 import { TimeCapsuleModule } from './time-capsule/time-capsule.module';
 import { AiModule } from './ai/ai.module';
 import { AppController } from './app.controller';
-
+import { WebPushModule } from './notifications/web-push.module';
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -30,6 +30,7 @@ import { AppController } from './app.controller';
       }),
     }),
     PrismaModule,
+    WebPushModule,
     AuthModule,
     CoupleModule,
     MediaModule,
