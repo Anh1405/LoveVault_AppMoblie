@@ -3,6 +3,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -16,8 +17,10 @@ import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { ConfirmMediaUploadDto } from './dto/media.dto';
 import { WebPushService } from '../notifications/web-push.service';
+
 @Injectable()
 export class MediaService {
+  private readonly logger = new Logger(MediaService.name);
   private s3Client: S3Client;
   private bucketName: string;
 
@@ -30,13 +33,13 @@ export class MediaService {
 
   constructor(
     private configService: ConfigService,
-  private prisma: PrismaService,
-  private webPushService: WebPushService,
+    private prisma: PrismaService,
+    private webPushService: WebPushService,
   ) {
     this.s3Client = new S3Client({
       region: this.configService.get<string>('AWS_REGION') || 'auto',
       endpoint: this.configService.get<string>('S3_ENDPOINT'),
-      forcePathStyle: true, // <-- THÊM DÒNG NÀY VÀO ĐÂY
+      forcePathStyle: true,
       credentials: {
         accessKeyId: this.configService.get<string>('AWS_ACCESS_KEY_ID') || '',
         secretAccessKey:
@@ -169,34 +172,67 @@ export class MediaService {
       return mediaRecord;
     });
 
+    // Bắn Web Push cho người kia (bỏ qua ảnh hệ thống)
     if (dto.caption !== 'thumbnail' && dto.caption !== 'Hero Wallpaper') {
-  const [sender, partner] = await Promise.all([
-    this.prisma.user.findUnique({
-      where: { id: uploaderId },
-      select: { fullName: true },
-    }),
-    this.prisma.user.findFirst({
-      where: { coupleId, id: { not: uploaderId } },
-      select: { id: true },
-    }),
-  ]);
+      try {
+        const [sender, couple, fallbackPartner] = await Promise.all([
+          this.prisma.user.findUnique({
+            where: { id: uploaderId },
+            select: { fullName: true, partnerId: true },
+          }),
+          this.prisma.couple.findUnique({
+            where: { id: coupleId },
+            select: { user1Id: true, user2Id: true, sharedSettings: true },
+          }),
+          this.prisma.user.findFirst({
+            where: { coupleId, id: { not: uploaderId } },
+            select: { id: true },
+          }),
+        ]);
 
-  if (partner?.id) {
-    const senderName = sender?.fullName || 'Người ấy';
-    const isLocket = dto.category === 'LOCKET_SNAP';
-    void this.webPushService
-      .sendToUser(partner.id, {
-        title: isLocket
-          ? `${senderName} vừa gửi một Locket 📸`
-          : `${senderName} vừa thêm kỷ niệm mới 💖`,
-        body: dto.caption || dto.stamp || 'Chạm để xem khoảnh khắc mới nhất!',
-        url: '/',
-      })
-      .catch(() => null);
-  }
-}
+        const partnerId =
+          (couple?.user1Id === uploaderId
+            ? couple?.user2Id
+            : couple?.user1Id) ||
+          sender?.partnerId ||
+          fallbackPartner?.id ||
+          null;
 
-return createdMedia;
+        this.logger.log(
+          `[MediaPush] category=${dto.category} | uploader=${uploaderId} | partner=${partnerId}`,
+        );
+
+        if (partnerId) {
+          const settings = couple?.sharedSettings as Record<string, any> | null;
+          const nickname = settings?.membersById?.[uploaderId]?.nickname;
+          const senderName = nickname || sender?.fullName || 'Người ấy';
+
+          const title =
+            dto.category === 'LOCKET_SNAP'
+              ? `${senderName} vừa gửi một Locket 📸`
+              : dto.category === 'TIME_CAPSULE'
+                ? `${senderName} vừa gửi một Hộp thư thời gian ⏳`
+                : `${senderName} vừa thêm kỷ niệm mới 💖`;
+
+          await this.webPushService.sendToUser(partnerId, {
+            title,
+            body:
+              dto.caption || dto.stamp || 'Chạm để xem khoảnh khắc mới nhất!',
+            url: '/',
+          });
+        } else {
+          this.logger.warn(
+            `[MediaPush] Không tìm thấy partnerId cho coupleId=${coupleId}, uploader=${uploaderId}`,
+          );
+        }
+      } catch (err: any) {
+        this.logger.error(
+          `[MediaPush] Lỗi khi gửi thông báo media: ${err?.message || err}`,
+        );
+      }
+    }
+
+    return createdMedia;
   }
 
   async getCoupleWorkspaceMedia(coupleId: string, limit = 120) {
