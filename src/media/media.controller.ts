@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { MediaService } from './media.service';
 import {
+  CommentMediaDto,
   ConfirmMediaUploadDto,
   PresignedUrlDto,
   ReactMediaDto,
@@ -57,6 +58,23 @@ export class MediaController {
     const coupleId = req.coupleId || req.user?.coupleId;
     const userId = req.user?.id || req.user?.sub;
     return this.mediaService.reactToMedia(coupleId, userId, id, dto.emoji);
+  }
+
+  @Get(':id/comments')
+  getMediaComments(@Req() req: any, @Param('id') id: string) {
+    const coupleId = req.coupleId || req.user?.coupleId;
+    return this.mediaService.getMediaComments(coupleId, id);
+  }
+
+  @Post(':id/comments')
+  addMediaComment(
+    @Req() req: any,
+    @Param('id') id: string,
+    @Body() dto: CommentMediaDto,
+  ) {
+    const coupleId = req.coupleId || req.user?.coupleId;
+    const userId = req.user?.id || req.user?.sub;
+    return this.mediaService.addMediaComment(coupleId, userId, id, dto.content);
   }
 
   @Delete(':id')

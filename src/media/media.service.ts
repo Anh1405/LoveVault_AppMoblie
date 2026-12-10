@@ -24,11 +24,9 @@ export class MediaService {
   private s3Client: S3Client;
   private bucketName: string;
 
-  // Số lượt cảm xúc tối đa lưu cho mỗi ảnh (lượt cũ nhất bị bỏ trước) để cột JSON không phình quá lớn
   private static readonly MAX_REACTIONS_PER_MEDIA = 500;
   private static readonly MAX_EMOJI_LENGTH = 16;
 
-  // Hàng đợi theo từng ảnh: nhiều lượt bấm liên tiếp được xử lý lần lượt, không ghi đè lên nhau
   private reactionQueues = new Map<string, Promise<unknown>>();
 
   constructor(
@@ -48,6 +46,38 @@ export class MediaService {
     });
     this.bucketName =
       this.configService.get<string>('S3_BUCKET_NAME') || 'lovevault-media';
+  }
+
+  private async resolvePartnerAndSenderName(
+    coupleId: string,
+    senderId: string,
+  ) {
+    const [sender, couple, fallbackPartner] = await Promise.all([
+      this.prisma.user.findUnique({
+        where: { id: senderId },
+        select: { fullName: true, partnerId: true },
+      }),
+      this.prisma.couple.findUnique({
+        where: { id: coupleId },
+        select: { user1Id: true, user2Id: true, sharedSettings: true },
+      }),
+      this.prisma.user.findFirst({
+        where: { coupleId, id: { not: senderId } },
+        select: { id: true },
+      }),
+    ]);
+
+    const partnerId =
+      (couple?.user1Id === senderId ? couple?.user2Id : couple?.user1Id) ||
+      sender?.partnerId ||
+      fallbackPartner?.id ||
+      null;
+
+    const settings = couple?.sharedSettings as Record<string, any> | null;
+    const nickname = settings?.membersById?.[senderId]?.nickname;
+    const senderName = nickname || sender?.fullName || 'Người ấy';
+
+    return { partnerId, senderName };
   }
 
   async generatePresignedUrl(
@@ -108,7 +138,6 @@ export class MediaService {
       return existingByKey;
     }
 
-    // Nếu là Hero Wallpaper mới -> Tự động xóa các Hero Wallpaper cũ trên S3 & Supabase DB
     if (dto.caption === 'Hero Wallpaper') {
       const oldWallpapers = await this.prisma.coupleMedia.findMany({
         where: { coupleId, caption: 'Hero Wallpaper' },
@@ -151,7 +180,6 @@ export class MediaService {
         },
       });
 
-      // Không tạo bài post rác nếu chỉ là ảnh hệ thống (thumbnail video hoặc Hero Wallpaper)
       if (dto.caption !== 'thumbnail' && dto.caption !== 'Hero Wallpaper') {
         await tx.post.create({
           data: {
@@ -172,41 +200,15 @@ export class MediaService {
       return mediaRecord;
     });
 
-    // Bắn Web Push cho người kia (bỏ qua ảnh hệ thống)
     if (dto.caption !== 'thumbnail' && dto.caption !== 'Hero Wallpaper') {
       try {
-        const [sender, couple, fallbackPartner] = await Promise.all([
-          this.prisma.user.findUnique({
-            where: { id: uploaderId },
-            select: { fullName: true, partnerId: true },
-          }),
-          this.prisma.couple.findUnique({
-            where: { id: coupleId },
-            select: { user1Id: true, user2Id: true, sharedSettings: true },
-          }),
-          this.prisma.user.findFirst({
-            where: { coupleId, id: { not: uploaderId } },
-            select: { id: true },
-          }),
-        ]);
-
-        const partnerId =
-          (couple?.user1Id === uploaderId
-            ? couple?.user2Id
-            : couple?.user1Id) ||
-          sender?.partnerId ||
-          fallbackPartner?.id ||
-          null;
-
+        const { partnerId, senderName } =
+          await this.resolvePartnerAndSenderName(coupleId, uploaderId);
         this.logger.log(
           `[MediaPush] category=${dto.category} | uploader=${uploaderId} | partner=${partnerId}`,
         );
 
         if (partnerId) {
-          const settings = couple?.sharedSettings as Record<string, any> | null;
-          const nickname = settings?.membersById?.[uploaderId]?.nickname;
-          const senderName = nickname || sender?.fullName || 'Người ấy';
-
           const title =
             dto.category === 'LOCKET_SNAP'
               ? `${senderName} vừa gửi một Locket 📸`
@@ -220,10 +222,6 @@ export class MediaService {
               dto.caption || dto.stamp || 'Chạm để xem khoảnh khắc mới nhất!',
             url: '/',
           });
-        } else {
-          this.logger.warn(
-            `[MediaPush] Không tìm thấy partnerId cho coupleId=${coupleId}, uploader=${uploaderId}`,
-          );
         }
       } catch (err: any) {
         this.logger.error(
@@ -242,6 +240,15 @@ export class MediaService {
       where: { coupleId },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: safeLimit,
+      include: {
+        comments: {
+          orderBy: { createdAt: 'asc' },
+          take: 50,
+          include: {
+            sender: { select: { id: true, fullName: true } },
+          },
+        },
+      },
     });
 
     const albumMedia = items.filter((item) => item.category === 'ALBUM_MEDIA');
@@ -258,6 +265,79 @@ export class MediaService {
     };
   }
 
+  async getMediaComments(coupleId: string, mediaId: string) {
+    const target = await this.prisma.coupleMedia.findFirst({
+      where: { id: mediaId, coupleId },
+      select: { id: true },
+    });
+    if (!target) {
+      throw new NotFoundException('Không tìm thấy khoảnh khắc này trên Cloud.');
+    }
+
+    const comments = await this.prisma.mediaComment.findMany({
+      where: { mediaId, coupleId },
+      orderBy: { createdAt: 'asc' },
+      take: 200,
+      include: {
+        sender: { select: { id: true, fullName: true } },
+      },
+    });
+
+    return { comments };
+  }
+
+  async addMediaComment(
+    coupleId: string,
+    senderId: string,
+    mediaId: string,
+    rawContent: string,
+  ) {
+    const content = typeof rawContent === 'string' ? rawContent.trim() : '';
+    if (!content) {
+      throw new BadRequestException('Nội dung bình luận không được để trống.');
+    }
+
+    const target = await this.prisma.coupleMedia.findFirst({
+      where: { id: mediaId, coupleId },
+      select: { id: true },
+    });
+    if (!target) {
+      throw new NotFoundException('Không tìm thấy khoảnh khắc này trên Cloud.');
+    }
+
+    const comment = await this.prisma.mediaComment.create({
+      data: {
+        coupleId,
+        mediaId,
+        senderId,
+        content: content.slice(0, 500),
+      },
+      include: {
+        sender: { select: { id: true, fullName: true } },
+      },
+    });
+
+    try {
+      const { partnerId, senderName } = await this.resolvePartnerAndSenderName(
+        coupleId,
+        senderId,
+      );
+      if (partnerId) {
+        await this.webPushService.sendToUser(partnerId, {
+          title: `${senderName} vừa bình luận ảnh Locket 💬`,
+          body: content.slice(0, 100),
+          url: '/',
+        });
+      }
+    } catch (err: any) {
+      this.logger.error(
+        `[CommentPush] Lỗi khi gửi thông báo bình luận: ${err?.message || err}`,
+      );
+    }
+
+    return comment;
+  }
+
   async reactToMedia(
     coupleId: string,
     userId: string,
@@ -269,7 +349,6 @@ export class MediaService {
       throw new BadRequestException('Cảm xúc không hợp lệ.');
     }
 
-    // Xếp hàng theo từng ảnh để các lượt bấm liên tiếp không ghi đè lên nhau
     return this.runInReactionQueue(mediaId, async () => {
       const target = await this.prisma.coupleMedia.findFirst({
         where: { id: mediaId, coupleId },
@@ -284,7 +363,6 @@ export class MediaService {
         ? (target.reactions as Array<Record<string, any>>)
         : [];
 
-      // Mỗi lần bấm là một lượt mới: giữ nguyên các lượt cũ (kể cả cùng người, cùng emoji)
       const nextReactions = [
         ...currentReactions,
         {
@@ -328,7 +406,6 @@ export class MediaService {
       throw new BadRequestException('Tệp không tồn tại hoặc đã bị xóa.');
     }
 
-    // 1. Xóa file chính trên S3 / R2 / Supabase Storage
     if (target.fileKey) {
       await this.s3Client
         .send(
@@ -340,7 +417,6 @@ export class MediaService {
         .catch(() => null);
     }
 
-    // 2. Nếu là VIDEO có thumbnail đi kèm -> tìm và xóa luôn file thumbnail trên Storage + DB
     if (target.thumbnailUrl) {
       const thumbRecords = await this.prisma.coupleMedia.findMany({
         where: {
@@ -372,7 +448,6 @@ export class MediaService {
       }
     }
 
-    // 3. Xóa sạch cả trong bảng coupleMedia lẫn bảng post trên Supabase
     await this.prisma.$transaction([
       this.prisma.post.deleteMany({
         where: {

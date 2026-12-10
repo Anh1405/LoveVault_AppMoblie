@@ -91,6 +91,12 @@ export class QaGateway implements OnGatewayConnection, OnGatewayDisconnect {
         userId,
         isTyping: false,
       });
+      this.server
+        .to(`couple:${coupleId}`)
+        .emit('locket:partner_comment_typing', {
+          userId,
+          isTyping: false,
+        });
     }
   }
 
@@ -262,6 +268,7 @@ export class QaGateway implements OnGatewayConnection, OnGatewayDisconnect {
     await this.broadcastStateToRoom(coupleId, record);
     return { status: 'OK' };
   }
+
   // ==================== ĐỒNG BỘ TỨC THÌ NHẬT KÝ LOCKET ====================
 
   @SubscribeMessage('locket:new_snap')
@@ -272,7 +279,6 @@ export class QaGateway implements OnGatewayConnection, OnGatewayDisconnect {
     const { coupleId, userId } = client.data || {};
     if (!coupleId || !userId || !snapPayload?.id) return;
 
-    // Phát tức thì tấm ảnh Locket vừa chụp sang màn hình của đối phương trong phòng
     client.to(`couple:${coupleId}`).emit('locket:snap_created', {
       ...snapPayload,
       uploaderId: userId,
@@ -307,8 +313,58 @@ export class QaGateway implements OnGatewayConnection, OnGatewayDisconnect {
       snapId: body.snapId,
       userId,
       emoji: body.emoji,
+      createdAt: new Date().toISOString(),
       reactions: body.reactions,
     });
     return { status: 'OK' };
+  }
+
+  @SubscribeMessage('locket:comment_snap')
+  handleCommentLocketSnap(
+    @ConnectedSocket() client: Socket,
+    @MessageBody()
+    body: {
+      snapId: string;
+      comment: {
+        id: string;
+        mediaId?: string;
+        senderId?: string;
+        content: string;
+        createdAt: string;
+        sender?: { id: string; fullName?: string };
+      };
+    },
+  ) {
+    const { coupleId, userId } = client.data || {};
+    if (!coupleId || !userId || !body?.snapId || !body?.comment?.content) {
+      return { status: 'ERROR' };
+    }
+
+    client.to(`couple:${coupleId}`).emit('locket:snap_commented', {
+      snapId: body.snapId,
+      comment: {
+        ...body.comment,
+        mediaId: body.comment.mediaId || body.snapId,
+        senderId: body.comment.senderId || userId,
+      },
+    });
+    return { status: 'OK' };
+  }
+
+  @SubscribeMessage('locket:comment_typing')
+  handleCommentTyping(
+    @ConnectedSocket() client: Socket,
+    @MessageBody()
+    body: { snapId: string; isTyping: boolean; nickname?: string },
+  ) {
+    const { coupleId, userId } = client.data || {};
+    if (!coupleId || !userId || !body?.snapId) return;
+
+    client.to(`couple:${coupleId}`).emit('locket:partner_comment_typing', {
+      snapId: body.snapId,
+      userId,
+      nickname: body.nickname || 'Người ấy',
+      isTyping: Boolean(body.isTyping),
+    });
   }
 }

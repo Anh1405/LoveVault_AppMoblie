@@ -77,18 +77,20 @@ model User {
   coupleId String? @map("couple_id") @db.Uuid
   couple   Couple? @relation("CoupleMembers", fields: [coupleId], references: [id], onDelete: SetNull)
 
-  timezone  String   @default("Asia/Ho_Chi_Minh") @db.VarChar(64)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  timezone         String   @default("Asia/Ho_Chi_Minh") @db.VarChar(64)
+  pushSubscription Json?    @map("push_subscription") @db.JsonB
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   sessions       UserSession[]
-  couplesAsUser1 Couple[]      @relation("CoupleUser1")
-  couplesAsUser2 Couple[]      @relation("CoupleUser2")
+  couplesAsUser1 Couple[]       @relation("CoupleUser1")
+  couplesAsUser2 Couple[]       @relation("CoupleUser2")
   posts          Post[]
   timeCapsules   TimeCapsule[]
   dailyAnswers   DailyAnswer[]
   coupleMedias   CoupleMedia[]
-pushSubscription Json? @map("push_subscription") @db.JsonB
+  mediaComments  MediaComment[]
+
   @@index([coupleId])
   @@index([canonicalEmail])
   @@map("users")
@@ -147,6 +149,7 @@ model Couple {
   dailyQAs       CoupleDailyQA[]
   goals          CoupleGoal[]
   coupleMedias   CoupleMedia[]
+  mediaComments  MediaComment[]
 
   @@index([pairingCode, status])
   @@index([user1Id, user2Id])
@@ -326,6 +329,27 @@ model CoupleMedia {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
+  comments MediaComment[]
+
   @@index([coupleId, category, createdAt(sort: Desc), id])
   @@map("couple_media")
+}
+
+model MediaComment {
+  id       String @id @default(uuid()) @db.Uuid
+  coupleId String @map("couple_id") @db.Uuid
+  couple   Couple @relation(fields: [coupleId], references: [id], onDelete: Cascade)
+
+  mediaId String      @map("media_id") @db.Uuid
+  media   CoupleMedia @relation(fields: [mediaId], references: [id], onDelete: Cascade)
+
+  senderId String @map("sender_id") @db.Uuid
+  sender   User   @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  content   String   @db.Text
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([mediaId, createdAt(sort: Asc)])
+  @@index([coupleId, createdAt(sort: Desc)])
+  @@map("media_comments")
 }

@@ -87,3 +87,9 @@ export class ReactMediaDto {
   @MaxLength(32)
   emoji!: string;
 }
+export class CommentMediaDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(500)
+  content: string;
+}
