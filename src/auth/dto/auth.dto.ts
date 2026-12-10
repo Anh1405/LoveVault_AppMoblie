@@ -111,3 +111,21 @@ export class ResetPasswordWithOtpDto {
   @MaxLength(128, { message: 'Mật khẩu không được vượt quá 128 ký tự.' })
   newPassword!: string;
 }
+export class ChangePasswordDto {
+  @IsString({ message: 'Mật khẩu hiện tại không hợp lệ.' })
+  @IsNotEmpty({ message: 'Vui lòng nhập mật khẩu hiện tại.' })
+  currentPassword!: string;
+
+  @IsString({ message: 'Mật khẩu mới không hợp lệ.' })
+  @MinLength(6, { message: 'Mật khẩu mới cần tối thiểu 6 ký tự.' })
+  @MaxLength(128, { message: 'Mật khẩu không được vượt quá 128 ký tự.' })
+  newPassword!: string;
+}
+export class UpdateMeDto {
+  @Transform(({ value }) => normalizeTextSpaces(value))
+  @IsString({ message: 'Tên hiển thị không hợp lệ.' })
+  @IsNotEmpty({ message: 'Tên hiển thị không được bỏ trống.' })
+  @MinLength(2, { message: 'Tên hiển thị phải có ít nhất 2 ký tự.' })
+  @MaxLength(100, { message: 'Tên hiển thị không được vượt quá 100 ký tự.' })
+  fullName!: string;
+}

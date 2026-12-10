@@ -1,7 +1,9 @@
+// src/auth/auth.service.ts
 import {
   BadRequestException,
   ConflictException,
   Injectable,
+  NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -37,7 +39,9 @@ export class AuthService {
       throw new BadRequestException('Vui lòng nhập địa chỉ email.');
     }
 
-    const stripped = rawEmail.replace(/[\s\u200B-\u200D\uFEFF]+/g, '').toLowerCase();
+    const stripped = rawEmail
+      .replace(/[\s\u200B-\u200D\uFEFF]+/g, '')
+      .toLowerCase();
 
     const parts = stripped.split('@');
     if (parts.length !== 2 || !parts[0] || !parts[1]) {
@@ -45,7 +49,8 @@ export class AuthService {
     }
 
     const [localPart, domainPart] = parts;
-    const isGmail = domainPart === 'gmail.com' || domainPart === 'googlemail.com';
+    const isGmail =
+      domainPart === 'gmail.com' || domainPart === 'googlemail.com';
 
     if (isGmail) {
       const baseUsername = localPart.split('+')[0];
@@ -240,7 +245,10 @@ export class AuthService {
       throw new UnauthorizedException('Email hoặc mật khẩu không chính xác.');
     }
 
-    const isPasswordValid = await argon2.verify(user.passwordHash, dto.password);
+    const isPasswordValid = await argon2.verify(
+      user.passwordHash,
+      dto.password,
+    );
     if (!isPasswordValid) {
       throw new UnauthorizedException('Email hoặc mật khẩu không chính xác.');
     }
@@ -373,7 +381,8 @@ export class AuthService {
 
     if (!user) {
       return {
-        message: 'Mã OTP khôi phục mật khẩu đã được gửi đến email nếu tài khoản tồn tại.',
+        message:
+          'Mã OTP khôi phục mật khẩu đã được gửi đến email nếu tài khoản tồn tại.',
       };
     }
 
@@ -410,11 +419,16 @@ export class AuthService {
     await this.mailService.sendResetPasswordOtp(user.email, targetOtp);
 
     return {
-      message: 'Mã OTP khôi phục mật khẩu đã được gửi đến email nếu tài khoản tồn tại.',
+      message:
+        'Mã OTP khôi phục mật khẩu đã được gửi đến email nếu tài khoản tồn tại.',
     };
   }
 
-  async resetPasswordWithOtp(rawEmail: string, otp: string, newPassword: string) {
+  async resetPasswordWithOtp(
+    rawEmail: string,
+    otp: string,
+    newPassword: string,
+  ) {
     const email = this.normalizeAndValidateEmail(rawEmail, false);
 
     if (!otp || otp.length !== 6) {
@@ -434,7 +448,9 @@ export class AuthService {
 
     const isOtpValid = await argon2.verify(otpEntry.otpHash, otp);
     if (!isOtpValid) {
-      throw new BadRequestException('Mã OTP không chính xác. Vui lòng kiểm tra lại.');
+      throw new BadRequestException(
+        'Mã OTP không chính xác. Vui lòng kiểm tra lại.',
+      );
     }
 
     const user = await this.prisma.user.findFirst({
@@ -457,5 +473,163 @@ export class AuthService {
     });
 
     return { message: 'Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại.' };
+  }
+
+  async changePassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('Không xác định được phiên đăng nhập.');
+    }
+
+    if (!currentPassword) {
+      throw new BadRequestException('Vui lòng nhập mật khẩu hiện tại.');
+    }
+
+    if (!newPassword || newPassword.length < 6) {
+      throw new BadRequestException('Mật khẩu mới cần tối thiểu 6 ký tự.');
+    }
+
+    if (newPassword.length > 128) {
+      throw new BadRequestException('Mật khẩu không được vượt quá 128 ký tự.');
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, passwordHash: true },
+    });
+
+    if (!user) {
+      throw new NotFoundException('Không tìm thấy tài khoản.');
+    }
+
+    if (!user.passwordHash) {
+      throw new BadRequestException(
+        'Tài khoản đăng nhập bằng Google/Apple không sử dụng mật khẩu cục bộ.',
+      );
+    }
+
+    let isMatch = false;
+    try {
+      isMatch = await argon2.verify(user.passwordHash, currentPassword);
+    } catch {
+      isMatch = false;
+    }
+
+    if (!isMatch) {
+      throw new BadRequestException('Mật khẩu hiện tại không chính xác.');
+    }
+
+    if (currentPassword === newPassword) {
+      throw new BadRequestException('Mật khẩu mới cần khác mật khẩu hiện tại.');
+    }
+
+    const newPasswordHash = await argon2.hash(newPassword);
+
+    await this.prisma.user.update({
+      where: { id: user.id },
+      data: { passwordHash: newPasswordHash },
+    });
+
+    return {
+      success: true,
+      message: 'Mật khẩu tài khoản đã được thay đổi.',
+    };
+  }
+
+  async updateMe(userId: string, rawFullName: string) {
+    if (!userId) {
+      throw new UnauthorizedException('Không xác định được phiên đăng nhập.');
+    }
+
+    const fullName = this.sanitizeFullName(rawFullName);
+
+    const existing = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('Không tìm thấy tài khoản.');
+    }
+
+    const updated = await this.prisma.user.update({
+      where: { id: userId },
+      data: { fullName },
+      select: {
+        id: true,
+        email: true,
+        fullName: true,
+        avatarUrl: true,
+        coupleId: true,
+        partnerId: true,
+        timezone: true,
+      },
+    });
+
+    return {
+      success: true,
+      user: updated,
+    };
+  }
+
+  async deleteAccount(userId: string) {
+    if (!userId) {
+      throw new UnauthorizedException('Không xác định được phiên đăng nhập.');
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, coupleId: true, partnerId: true },
+    });
+
+    if (!user) {
+      throw new NotFoundException('Không tìm thấy tài khoản.');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      const relatedCouples = await tx.couple.findMany({
+        where: {
+          OR: [
+            ...(user.coupleId ? [{ id: user.coupleId }] : []),
+            { user1Id: userId },
+            { user2Id: userId },
+          ],
+        },
+        select: { id: true },
+      });
+
+      const coupleIds = relatedCouples.map((c) => c.id);
+
+      await tx.user.updateMany({
+        where: {
+          OR: [
+            { id: userId },
+            { partnerId: userId },
+            ...(coupleIds.length > 0 ? [{ coupleId: { in: coupleIds } }] : []),
+          ],
+        },
+        data: {
+          coupleId: null,
+          partnerId: null,
+        },
+      });
+
+      if (coupleIds.length > 0) {
+        await tx.couple.deleteMany({
+          where: { id: { in: coupleIds } },
+        });
+      }
+
+      await tx.user.delete({
+        where: { id: userId },
+      });
+    });
+
+    return {
+      success: true,
+      message: 'Tài khoản đã được xóa vĩnh viễn.',
+    };
   }
 }

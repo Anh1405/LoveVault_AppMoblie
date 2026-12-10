@@ -2,20 +2,27 @@
 import {
   Body,
   Controller,
+  Delete,
   Headers,
   HttpCode,
   HttpStatus,
+  Patch,
   Post,
+  Req,
+  UseGuards,
 } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import {
+  ChangePasswordDto,
   CheckEmailDto,
   ForgotPasswordDto,
   LoginDto,
   RefreshTokenDto,
   RegisterDto,
   ResetPasswordWithOtpDto,
+  UpdateMeDto,
 } from './dto/auth.dto';
+import { JwtAuthGuard } from './guards/jwt-auth.guard';
 
 @Controller('api/v1/auth')
 export class AuthController {
@@ -106,5 +113,33 @@ export class AuthController {
       dto.otp,
       dto.newPassword,
     );
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @Patch('change-password')
+  changePassword(@Req() req: any, @Body() dto: ChangePasswordDto) {
+    const userId = req.user?.id || req.user?.sub;
+    return this.authService.changePassword(
+      userId,
+      dto.currentPassword,
+      dto.newPassword,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @Patch('me')
+  updateMe(@Req() req: any, @Body() dto: UpdateMeDto) {
+    const userId = req.user?.id || req.user?.sub;
+    return this.authService.updateMe(userId, dto.fullName);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @Delete('me')
+  deleteAccount(@Req() req: any) {
+    const userId = req.user?.id || req.user?.sub;
+    return this.authService.deleteAccount(userId);
   }
 }
