@@ -373,7 +373,9 @@ export class CoupleController {
           ...(nextEvents
             ? { events: nextEvents as unknown as Prisma.InputJsonValue }
             : {}),
-          ...(nextGoals ? { goals: nextGoals as unknown as Prisma.InputJsonValue } : {}),
+          ...(nextGoals
+            ? { goals: nextGoals as unknown as Prisma.InputJsonValue }
+            : {}),
           ...(body?.dailyQA !== undefined ? { dailyQA: body.dailyQA } : {}),
           ...(Array.isArray(body?.qaHistory)
             ? { qaHistory: body.qaHistory }
@@ -383,5 +385,37 @@ export class CoupleController {
     });
 
     return { synced: true, updatedAt: saved.updatedAt };
+  }
+  @Get('users/me/aliases')
+  async getAliases(@Req() req: any) {
+    const me = await this.prisma.user.findUnique({
+      where: { id: String(req.user.id) },
+      select: { nameAliases: true },
+    });
+    return me?.nameAliases ?? {};
+  }
+
+  @Put('users/me/aliases')
+  async putAliases(@Req() req: any, @Body() body: any) {
+    const userId = String(req.user.id);
+    const me = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { partnerId: true, nameAliases: true },
+    });
+    const next = { ...((me?.nameAliases as Record<string, string>) ?? {}) };
+
+    for (const uid of [userId, me?.partnerId]) {
+      const value = uid ? body?.aliases?.[uid] : undefined;
+      if (!uid || typeof value !== 'string') continue;
+      const name = value.trim().slice(0, 40);
+      if (name) next[uid] = name;
+      else delete next[uid];
+    }
+
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { nameAliases: next },
+    });
+    return next;
   }
 }
