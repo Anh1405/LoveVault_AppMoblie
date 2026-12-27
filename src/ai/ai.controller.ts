@@ -1,5 +1,11 @@
 import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
-import { IsNumber, IsOptional, IsString } from 'class-validator';
+import {
+  IsArray,
+  IsBoolean,
+  IsNumber,
+  IsOptional,
+  IsString,
+} from 'class-validator';
 import { AiService } from './ai.service';
 
 export class GenerateReminderDto {
@@ -26,6 +32,19 @@ export class GenerateReminderDto {
   @IsOptional()
   @IsString()
   tone?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  includeGiftIdea?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isOwnBirthday?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  avoidMessages?: string[];
 }
 
 @Controller()
