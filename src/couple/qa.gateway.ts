@@ -367,4 +367,21 @@ export class QaGateway implements OnGatewayConnection, OnGatewayDisconnect {
       isTyping: Boolean(body.isTyping),
     });
   }
+  // ==================== ĐỒNG BỘ TỨC THÌ HỒ SƠ & PHIẾU HẸN PHÒNG CHUNG ====================
+
+  @SubscribeMessage('room:shared_settings_updated')
+  handleSharedSettingsUpdated(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() body: { updatedAt?: string },
+  ) {
+    const { coupleId, userId } = client.data || {};
+    if (!coupleId || !userId) return;
+
+    client.to(`couple:${coupleId}`).emit('room:shared_settings_changed', {
+      coupleId,
+      senderId: userId,
+      updatedAt: body?.updatedAt || new Date().toISOString(),
+    });
+    return { status: 'OK' };
+  }
 }
